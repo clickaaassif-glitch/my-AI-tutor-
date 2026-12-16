@@ -4,8 +4,14 @@ import groq
 import streamlit as st
 from groq import Groq
 
-# You can change this to another Groq model if you want
-MODEL = "llama-3.3-70b-versatile"
+# Used first if it is available on your account. You can pick another model in the sidebar.
+DEFAULT_MODEL = "llama-3.3-70b-versatile"
+# Used only if the app cannot fetch the live model list
+FALLBACK_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+]
 
 st.set_page_config(page_title="AI Tutor", page_icon="🎓")
 st.title("🎓 AI Tutor")
@@ -21,6 +27,18 @@ def get_saved_key():
         return st.secrets["GROQ_API_KEY"]
     except Exception:
         return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def get_available_models(key: str):
+    """Ask Groq which chat models work with this API key right now."""
+    try:
+        client = Groq(api_key=key)
+        ids = [m.id for m in client.models.list().data]
+    except Exception:
+        return []
+    not_chat = ("whisper", "guard", "tts", "playai", "orpheus", "embed", "safeguard")
+    return sorted(i for i in ids if not any(word in i.lower() for word in not_chat))
 
 
 def build_system_prompt(language: str, level: str) -> str:
@@ -50,10 +68,10 @@ How you must teach:
    bring them back to learning."""
 
 
-def stream_reply(client: Groq, system_prompt: str, history: list):
+def stream_reply(client: Groq, model: str, system_prompt: str, history: list):
     """Ask Groq for the tutor's reply and yield it piece by piece."""
     stream = client.chat.completions.create(
-        model=MODEL,
+        model=model,
         messages=[{"role": "system", "content": system_prompt}] + history,
         max_tokens=1500,
         temperature=0.6,
@@ -72,6 +90,18 @@ with st.sidebar:
         api_key = st.text_input(
             "Groq API key", type="password", help="Get one free at console.groq.com"
         )
+
+    models = get_available_models(api_key) if api_key else []
+    if not models:
+        models = FALLBACK_MODELS
+    default_index = models.index(DEFAULT_MODEL) if DEFAULT_MODEL in models else 0
+    model = st.selectbox(
+        "AI model",
+        models,
+        index=default_index,
+        help="If one model gives an error, choose a different one here.",
+    )
+
     language = st.selectbox("Language", ["English", "Urdu", "Sindhi", "Hindi", "Arabic"])
     level = st.selectbox("Your level", ["Beginner", "Intermediate", "Advanced"])
     if st.button("🔄 Start a new topic"):
@@ -111,15 +141,23 @@ if user_input:
     with st.chat_message("assistant"):
         try:
             reply = st.write_stream(
-                stream_reply(client, build_system_prompt(language, level), st.session_state.messages)
+                stream_reply(
+                    client, model, build_system_prompt(language, level), st.session_state.messages
+                )
             )
             st.session_state.messages.append({"role": "assistant", "content": reply})
         except groq.AuthenticationError:
             st.error("Your Groq API key is not valid. Please check it and try again.")
             st.session_state.messages.pop()
         except groq.RateLimitError:
-            st.error("Too many requests right now. Please wait a minute and try again.")
+            st.error(
+                "Too many requests (or the daily limit for this model is finished). "
+                "Wait a minute, or choose a different model in the sidebar."
+            )
             st.session_state.messages.pop()
         except groq.APIError as e:
-            st.error(f"Something went wrong while contacting the AI: {e}")
+            st.error(
+                f"The model '{model}' gave an error: {e}\n\n"
+                "Please choose a different model in the sidebar and try again."
+            )
             st.session_state.messages.pop()
