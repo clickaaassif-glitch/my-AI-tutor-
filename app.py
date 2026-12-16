@@ -1,14 +1,26 @@
 import os
 
-import anthropic
+import groq
 import streamlit as st
+from groq import Groq
 
-# Change this if you want to use a different Claude model
-MODEL = "claude-sonnet-5-5"
+# You can change this to another Groq model if you want
+MODEL = "llama-3.3-70b-versatile"
 
 st.set_page_config(page_title="AI Tutor", page_icon="🎓")
 st.title("🎓 AI Tutor")
 st.caption("Type any topic. I will explain it simply and then ask you practice questions.")
+
+
+def get_saved_key():
+    """Look for the Groq API key in an environment variable or in Streamlit secrets."""
+    key = os.getenv("GROQ_API_KEY")
+    if key:
+        return key
+    try:
+        return st.secrets["GROQ_API_KEY"]
+    except Exception:
+        return None
 
 
 def build_system_prompt(language: str, level: str) -> str:
@@ -38,12 +50,28 @@ How you must teach:
    bring them back to learning."""
 
 
+def stream_reply(client: Groq, system_prompt: str, history: list):
+    """Ask Groq for the tutor's reply and yield it piece by piece."""
+    stream = client.chat.completions.create(
+        model=MODEL,
+        messages=[{"role": "system", "content": system_prompt}] + history,
+        max_tokens=1500,
+        temperature=0.6,
+        stream=True,
+    )
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
+
+
 # ---------- Sidebar ----------
 with st.sidebar:
     st.header("Settings")
-    api_key = os.getenv("ANTHROPIC_API_KEY") or st.text_input(
-        "Anthropic API key", type="password", help="Get one at console.anthropic.com"
-    )
+    api_key = get_saved_key()
+    if not api_key:
+        api_key = st.text_input(
+            "Groq API key", type="password", help="Get one free at console.groq.com"
+        )
     language = st.selectbox("Language", ["English", "Urdu", "Sindhi", "Hindi", "Arabic"])
     level = st.selectbox("Your level", ["Beginner", "Intermediate", "Advanced"])
     if st.button("🔄 Start a new topic"):
@@ -71,28 +99,27 @@ user_input = st.chat_input(placeholder)
 
 if user_input:
     if not api_key:
-        st.warning("Please enter your Anthropic API key in the sidebar first.")
+        st.warning("Please add your Groq API key in .streamlit/secrets.toml or in the sidebar.")
         st.stop()
 
     st.session_state.messages.append({"role": "user", "content": user_input})
     with st.chat_message("user"):
         st.markdown(user_input)
 
-    client = anthropic.Anthropic(api_key=api_key)
+    client = Groq(api_key=api_key)
 
     with st.chat_message("assistant"):
         try:
-            with client.messages.stream(
-                model=MODEL,
-                max_tokens=1500,
-                system=build_system_prompt(language, level),
-                messages=st.session_state.messages,
-            ) as stream:
-                reply = st.write_stream(stream.text_stream)
+            reply = st.write_stream(
+                stream_reply(client, build_system_prompt(language, level), st.session_state.messages)
+            )
             st.session_state.messages.append({"role": "assistant", "content": reply})
-        except anthropic.AuthenticationError:
-            st.error("Your API key is not valid. Please check it and try again.")
+        except groq.AuthenticationError:
+            st.error("Your Groq API key is not valid. Please check it and try again.")
             st.session_state.messages.pop()
-        except anthropic.APIError as e:
+        except groq.RateLimitError:
+            st.error("Too many requests right now. Please wait a minute and try again.")
+            st.session_state.messages.pop()
+        except groq.APIError as e:
             st.error(f"Something went wrong while contacting the AI: {e}")
             st.session_state.messages.pop()
